@@ -13,7 +13,8 @@ use Noo\CraftRemoteSync\Remotes\Probe;
 use Noo\CraftRemoteSync\Remotes\Remote;
 use Noo\CraftRemoteSync\Remotes\RemoteInfo;
 use Noo\CraftRemoteSync\Remotes\RemoteRegistry;
-use Noo\CraftRemoteSync\Snapshots\Snapshots;
+use Noo\CraftRemoteSync\Sync\Run;
+use Noo\CraftRemoteSync\Sync\SyncFailure;
 use RuntimeException;
 use yii\console\ExitCode;
 
@@ -27,24 +28,58 @@ class DoctorController extends Controller
     public $defaultAction = 'index';
 
     protected bool $healthy = true;
+    private ?Run $report = null;
+    private string $side = 'local';
+
+    private function diagnose(Run $run, ?string $remote): void
+    {
+        if ($this->inspect($remote, $run) !== 0) {
+            throw new SyncFailure('checks_failed', 'Resolve failed checks before syncing.');
+        }
+        $run->success();
+    }
+
+    public bool $json = false;
+
+    public function options($actionID): array
+    {
+        return [...parent::options($actionID), 'json'];
+    }
 
     public function actionIndex(?string $remote = null): int
     {
+        if ($this->json) {
+            $run = new Run('doctor', true, Craft::$app->getPath()->getStoragePath(false), fn () => null);
+
+            return $run->dispatch(fn () => $this->diagnose($run, $remote), fn ($data) => $this->stdout($data."\n"), fn () => null);
+        }
+
+        return $this->inspect($remote);
+    }
+
+    private function inspect(?string $remote, ?Run $report = null): int
+    {
         $this->healthy = true;
+        $this->report = $report;
+        $this->side = 'local';
 
         $this->checkLocal();
 
         $registry = new RemoteRegistry();
-        $names = $remote !== null ? [$registry->expandName($remote)] : $registry->names();
+        $names = $remote !== null ? [$report ? $remote : $registry->expandName($remote)] : $registry->names();
 
         if ($names === []) {
             $this->failCheck('Remotes', 'none configured in config/remote-sync.php');
         }
 
         foreach ($names as $name) {
+            $this->side = 'remote:'.$name;
             $this->checkRemote($registry, $name);
         }
 
+        if ($report) {
+            return $this->healthy ? 0 : 1;
+        }
         $this->stdout("\n");
 
         if ($this->healthy) {
@@ -60,7 +95,9 @@ class DoctorController extends Controller
 
     protected function checkLocal(): void
     {
-        $this->stdout("\nLocal environment\n", Console::BOLD);
+        if (!$this->report) {
+            $this->stdout("\nLocal environment\n", Console::BOLD);
+        }
 
         $driver = $this->localDriver();
 
@@ -70,14 +107,14 @@ class DoctorController extends Controller
                 $this->checkLocalBinary($binary);
             }
         } else {
-            $this->failCheck('Database driver', "{$driver} (backups need mysql or pgsql)");
+            $this->failCheck('Database driver', "{$driver} (database sync requires MySQL)");
         }
 
         foreach (['rsync', 'ssh'] as $binary) {
             $this->checkLocalBinary($binary);
         }
 
-        $backupDir = Snapshots::localDir();
+        $backupDir = Craft::$app->getPath()->getDbBackupPath(false);
         $writable = is_dir($backupDir) ? is_writable($backupDir) : is_writable(dirname($backupDir));
 
         $writable
@@ -89,7 +126,7 @@ class DoctorController extends Controller
     {
         $db = Craft::$app->getDb();
 
-        return $db->getIsMysql() ? 'mysql' : ($db->getIsPgsql() ? 'pgsql' : $db->getDriverName());
+        return $db->getIsMysql() && !$db->getIsMaria() ? 'mysql' : 'unsupported';
     }
 
     protected function processRunner(): ProcessRunner
@@ -100,7 +137,7 @@ class DoctorController extends Controller
     protected function checkLocalBinary(string $binary): void
     {
         $runner = $this->processRunner();
-        if (! $runner->run('command -v '.escapeshellarg($binary), 10)->successful()) {
+        if (!$runner->run('command -v '.escapeshellarg($binary), 10)->successful()) {
             $this->failCheck($binary, 'not found on PATH');
 
             return;
@@ -117,7 +154,9 @@ class DoctorController extends Controller
 
     protected function checkRemote(RemoteRegistry $registry, string $name): void
     {
-        $this->stdout("\nRemote [{$name}]\n", Console::BOLD);
+        if (!$this->report) {
+            $this->stdout("\nRemote [{$name}]\n", Console::BOLD);
+        }
 
         try {
             $remote = $registry->get($name);
@@ -131,7 +170,14 @@ class DoctorController extends Controller
 
         $connection = new Connection($remote, $this->processRunner());
 
-        switch ($connection->checkHostKey()) {
+        try {
+            $host = $connection->checkHostKey();
+        } catch (RuntimeException $e) {
+            $this->failCheck('SSH', $e->getMessage());
+
+            return;
+        }
+        switch ($host) {
             case 'changed':
                 $this->failCheck('Host key', 'CHANGED — possible man-in-the-middle, check ~/.ssh/known_hosts');
 
@@ -169,6 +215,9 @@ class DoctorController extends Controller
             ? $this->passCheck('rsync', 'found')
             : $this->failCheck('rsync', 'not found on the remote');
 
+        if ($driver !== 'mysql' || ($info->details['driver'] ?? null) !== 'mysql') {
+            $this->failCheck('Database driver', 'MySQL and compatible remote-sync are required on both endpoints.');
+        }
         foreach (RemoteInfo::DB_TOOLS[$driver] ?? [] as $tool) {
             in_array($tool, $info->dbTools, true)
                 ? $this->passCheck($tool, 'found')
@@ -182,6 +231,11 @@ class DoctorController extends Controller
 
     protected function passCheck(string $check, string $detail): void
     {
+        if ($this->report) {
+            $this->report->result['checks'][] = ['side' => $this->side, 'check' => $check, 'ok' => true];
+
+            return;
+        }
         $this->stdout('  '.str_pad($check, 20), Console::FG_GREY);
         $this->stdout('OK ', Console::FG_GREEN);
         $this->stdout($detail."\n");
@@ -190,6 +244,11 @@ class DoctorController extends Controller
     protected function failCheck(string $check, string $detail): void
     {
         $this->healthy = false;
+        if ($this->report) {
+            $this->report->result['checks'][] = ['side' => $this->side, 'check' => $check, 'ok' => false];
+
+            return;
+        }
 
         $this->stdout('  '.str_pad($check, 20), Console::FG_GREY);
         $this->stdout('FAIL ', Console::FG_RED);

@@ -8,26 +8,46 @@ A Craft CMS module that syncs databases and storage files between remote and loc
 
 ---
 
-## Features
+## Agent workflow
 
-- Pull a remote database and storage files to your local environment
-- Push your local database and files to a remote (disabled per remote by default)
-- A plan preview before anything is changed, with a `--dry-run` that stops after it
-- Backups taken automatically before either side's database is overwritten
-- A single SSH round-trip to detect the atomic layout, a compatible PHP binary, and rsync
-- File deletion is opt-in: the preview shows what `--delete` would remove, but nothing is deleted unless you ask
-- `doctor` to check prerequisites and `prune` to clean up old snapshots
-- Support for multiple named remotes and atomic deployments (`current/` symlink)
+Install the same revision on both ends. Database sync requires MySQL with Craft’s default backup and restore commands. Run from the local project root. Use the exact remote name and select `--database`, `--files` or both.
 
----
+```sh
+php craft remote-sync/doctor production --json
+php craft remote-sync/pull production --database --dry-run --json
+php craft remote-sync/pull production --database --force --json
+php craft remote-sync/pull production --files --path=app --dry-run --json
+```
+
+For a push or prune, review the preview first. Set `PLAN_ID` to its `plan_id` and keep all scope options identical.
+
+```sh
+php craft remote-sync/push staging --database --dry-run --json
+php craft remote-sync/push staging --database --force --expect="$PLAN_ID" --json
+php craft remote-sync/prune --local --keep=5 --dry-run --json
+php craft remote-sync/status "$RUN_ID" --json
+```
+
+- Use exactly one of `--dry-run` and `--force` for JSON pull, push and prune. JSON prune requires `--local` or `--remote` or both. Include the remote name only with `--remote`.
+- A plan binds the operation to its endpoints, deployment, configuration and inventory. Live rows and file contents can still change. On `plan_changed`, review a new preview. A routine pull can also use `--expect`.
+- Push requires `push` enabled on that remote. A target reporting `production` or `prod` also requires a remote named `production` or `prod` and top-level `'allow_production_push' => true` in local configuration. Both permissions default to off.
+- JSON mode requires database backups. File deletion can only be applied interactively. Use one storage-relative `--path` per call for portability. A missing explicit path fails. Missing configured defaults appear in `plan.skipped_paths`. A files-only run needs at least one existing source.
+
+### Reading the result
+
+Stdout contains one JSON object with `version: 1`, `run_id`, `action` and `status`. Preview returns `planned` with a `plan` and `plan_id`. Exit 0 means a valid preview, successful check, `completed` or `unchanged`. Invalid requests return 2. Operational failures return 1. An interrupted process can return a signal exit code.
+
+Read `error.code`, `error.step` and `next` before retrying. For example, `partial` with `database: imported` and `maintenance_failed` means the database changed. Finish maintenance before syncing files separately. Check `backup` and `cleanup_failed` for recovery and leftover artifacts. Never repeat an import to retry cleanup.
+
+Apply saves a local receipt at `storage/.remote-sync/<run_id>.json`. Status reads the last recorded state and returns nonzero for an incomplete run. Sync locks local storage, plus remote storage for pushes and database pulls. Prune locks the sides it touches. Keep storage shared across deployments. If output is lost, check `storage/.remote-sync/active/owner` and the receipt. After `unknown` or an abandoned `running` step, verify the processes, destination and backup on both ends before clearing any matching stale lock. No automatic retries or lock expiration.
 
 ## Requirements
 
 | | Version |
 |---|---|
 | Craft CMS | 5.x |
-| PHP | 8.2+ |
-| Local tools | OpenSSH (`ssh`, `ssh-keyscan`, `ssh-keygen`), `rsync` (including stock macOS openrsync), and the database client/dump tools (`mysql`+`mysqldump` or `psql`+`pg_dump`) |
+| PHP | 8.2+ with ZipArchive |
+| Local tools | OpenSSH (`ssh`, `ssh-keyscan`, `ssh-keygen`), `rsync` (including stock macOS openrsync), `mysql` and `mysqldump` |
 | Remote tools | SSH, `rsync`, the same database client/dump tools for your database driver, and a PHP binary that satisfies the project. If the default `php` does not, expose a versioned binary such as `php8.4` on `PATH`, or pin one with `php_binary`. A rejected pin stops the sync. |
 
 Run `craft remote-sync/doctor` to check everything is in place.
@@ -75,7 +95,7 @@ return [
         'production' => [
             'host' => App::env('REMOTE_SYNC_PRODUCTION_HOST'),
             'path' => App::env('REMOTE_SYNC_PRODUCTION_PATH'),
-            'push' => (bool) App::env('REMOTE_SYNC_PRODUCTION_PUSH'),
+            'push' => App::env('REMOTE_SYNC_PRODUCTION_PUSH'),
             // 'php_binary' => '/usr/bin/php8.4',
         ],
     ],
@@ -118,7 +138,7 @@ craft remote-sync/pull [remote] [--database] [--files] [--no-backup] [--discard-
 
 Without flags it asks which remote and what to sync, verifies the host key, probes the remote, prints the plan, and asks for confirmation. For the database it backs up your local database (`pre-pull-*`), takes a snapshot on the remote, downloads and restores it, then runs `craft up` and clears caches. For files it rsyncs each configured path.
 
-Missing source directories are reported and skipped, not treated as empty directories for `--delete`. `storage/backups` and its descendants cannot be configured as file sync paths.
+Missing configured sources are skipped. An explicit missing source fails. `storage/backups` and its descendants cannot be configured as file sync paths.
 
 ### Push (local → remote)
 
@@ -155,11 +175,15 @@ Two kinds of database file are involved:
 
 Both live in Craft's standard `storage/backups` directory. Skip the safety backup with `--no-backup`, and delete the downloaded snapshot once it has been imported with `--discard-snapshot`. On import failure the download is retained for recovery. Prune keeps the newest five per type by default.
 
-A push cleans up both copies of its transfer snapshot, local and remote. Only a pull leaves one behind.
+Sync uses Craft’s MySQL backup and restore tools. Remote Sync disables MySQL server replication history in its dumps and verifies the transfer checksum before the restore. Craft drops all destination tables first. MySQL cannot roll that back if the restore fails. Craft’s ignored table data and `maxBackups` policy apply to backups. A push removes both transfer copies on success. An uncertain remote restore keeps the remote copy for inspection.
 
 A pull or push refuses to run when the local environment is `production`, unless you set `allow_production` to `true`.
 
 ---
+
+## Testing
+
+Run `composer test` for the fast suite. Run `REMOTE_SYNC_TEST_MYSQL=1 vendor/bin/pest tests/Integration` with `mysqld` and the client tools installed to test two temporary Craft consoles. The test uses a private socket, real rsync and a local substitute for SSH. It simulates project updates and cache clearing.
 
 ## Versioning
 
@@ -178,7 +202,7 @@ composer require jorisnoo/craft-remote-sync
 composer require jorisnoo/craft-remote-sync:dev-craft-4
 ```
 
-Upgrading from 2.0.0? See [UPGRADING.md](UPGRADING.md) for the config and command changes.
+Upgrading from 2.x? Read [UPGRADING.md](UPGRADING.md) before changing either endpoint.
 
 ---
 

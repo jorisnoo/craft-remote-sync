@@ -1,4 +1,5 @@
 <?php
+
 /**
  * Remote Sync config.
  *
@@ -18,7 +19,7 @@ return [
         // 'production' => [
         //     'host' => App::env('REMOTE_SYNC_PRODUCTION_HOST'),
         //     'path' => App::env('REMOTE_SYNC_PRODUCTION_PATH'),
-        //     'push' => (bool) App::env('REMOTE_SYNC_PRODUCTION_PUSH'),
+        //     'push' => App::env('REMOTE_SYNC_PRODUCTION_PUSH'),
         //     // 'php_binary' => '/usr/bin/php8.4',
         // ],
     ],
@@ -41,6 +42,9 @@ return [
     // production. Set to true if this machine is intentionally a sync source or
     // target while running in production.
     'allow_production' => false,
+
+    // Also requires a production or prod remote with push enabled.
+    'allow_production_push' => false,
 
     // Timeouts in seconds. 'remote' covers short remote commands (probing,
     // listing and deleting snapshots, craft up). 'transfer' covers data-sized

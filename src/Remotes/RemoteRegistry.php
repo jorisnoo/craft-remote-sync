@@ -65,7 +65,7 @@ class RemoteRegistry
     {
         $remotes = $this->config()['remotes'] ?? [];
 
-        if (! array_key_exists($name, $remotes)) {
+        if (!array_key_exists($name, $remotes)) {
             $configured = implode(', ', $this->names());
 
             throw new InvalidArgumentException($configured === ''
@@ -80,7 +80,7 @@ class RemoteRegistry
             name: $name,
             host: $this->validated($name, 'host', $config['host'] ?? null),
             path: rtrim($this->validated($name, 'path', $config['path'] ?? null), '/'),
-            push: (bool) ($config['push'] ?? false),
+            push: filter_var($config['push'] ?? false, FILTER_VALIDATE_BOOLEAN),
             phpBinary: is_string($phpBinary) && trim($phpBinary) !== '' ? trim($phpBinary) : null,
         );
     }
@@ -89,7 +89,7 @@ class RemoteRegistry
     {
         $envVar = 'REMOTE_SYNC_'.str_replace('-', '_', strtoupper($remote)).'_'.strtoupper($key);
 
-        if (! is_string($value) || trim($value) === '') {
+        if (!is_string($value) || trim($value) === '') {
             throw new InvalidArgumentException(
                 "Remote '{$remote}' has no {$key} configured. Set {$envVar} in your .env or edit config/remote-sync.php."
             );

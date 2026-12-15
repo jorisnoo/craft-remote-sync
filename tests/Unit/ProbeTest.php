@@ -32,7 +32,7 @@ test('command checks the application, PATH tools, and backup location in one rou
         ->and($cmd)->toContain('echo "ATOMIC=$ATOMIC"')
         ->and($cmd)->toContain('echo "PHP=$PHP"')
         ->and($cmd)->toContain('echo RSYNC=1')
-        ->and($cmd)->toContain('for tool in mysql mysqldump psql pg_dump', 'command -v "$tool"', 'echo BACKUPS=1')
+        ->and($cmd)->toContain('for tool in mysql mysqldump;', 'command -v "$tool"', 'echo BACKUPS=1')
         ->and($cmd)->toContain("'php8.5'")
         ->and($cmd)->toContain('REMOTE_SYNC_CD_FAILED');
 });

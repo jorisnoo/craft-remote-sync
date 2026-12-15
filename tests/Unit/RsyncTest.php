@@ -25,7 +25,7 @@ test('transfer pull builds an rsync pull command', function () {
 
     $rsync->transfer(Direction::Pull, 'app/', '/local/app/');
 
-    expect($fake->calls[0])->toBe('rsync -avz --partial --exclude=.* forge@server.test:app/ /local/app/');
+    expect($fake->calls[0])->toBe('rsync -avz --partial -e ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no --exclude=.* forge@server.test:app/ /local/app/');
 });
 
 test('transfer push reverses source and destination', function () {
@@ -33,11 +33,11 @@ test('transfer push reverses source and destination', function () {
 
     $rsync->transfer(Direction::Push, 'app/', '/local/app/');
 
-    expect($fake->calls[0])->toBe('rsync -avz --partial --exclude=.* /local/app/ forge@server.test:app/');
+    expect($fake->calls[0])->toBe('rsync -avz --partial -e ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no --exclude=.* /local/app/ forge@server.test:app/');
 });
 
 test('interactive progress uses portable flags and captured streams rather than a tty', function () {
-    $fake = new class extends FakeProcessRunner {
+    $fake = new class () extends FakeProcessRunner {
         public bool $tty;
         public bool $streams;
 
@@ -54,7 +54,7 @@ test('interactive progress uses portable flags and captured streams rather than 
 
     $result = (new Rsync($connection, interactive: true, runner: $fake))->transfer(Direction::Pull, 'app/', '/local/app/');
 
-    expect($fake->calls)->toBe(['rsync -avz --partial --progress --exclude=.* server.test:app/ /local/app/'])
+    expect($fake->calls)->toBe(['rsync -avz --partial --progress -e ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no --exclude=.* server.test:app/ /local/app/'])
         ->and($fake->tty)->toBeFalse()
         ->and($fake->streams)->toBeTrue()
         ->and($result->errorOutput())->toBe('transfer interrupted');

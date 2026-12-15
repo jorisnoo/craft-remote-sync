@@ -30,7 +30,7 @@ jobs:
         with:
           php-version: ${{ matrix.php }}
           coverage: none
-          extensions: pcntl, posix, intl, bcmath, gd, imagick, zip
+          extensions: pcntl, posix, intl, bcmath, gd, imagick, zip, pdo_mysql
 
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist
@@ -40,6 +40,10 @@ jobs:
           composer validate --strict
           composer check-platform-reqs
           composer audit
+
+      - name: Enable the private MySQL fixture
+        if: matrix.php == '8.5'
+        run: echo "REMOTE_SYNC_TEST_MYSQL=1" >> "$GITHUB_ENV"
 
       - name: Run tests
         run: composer test

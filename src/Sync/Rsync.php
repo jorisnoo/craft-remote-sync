@@ -29,9 +29,10 @@ class Rsync
         string $remotePath,
         string $localPath,
         array $excludes = [],
-        bool $delete = false
+        bool $delete = false,
+        bool $itemize = false,
     ): ProcessResult {
-        $options = ['-avz', '--partial'];
+        $options = $itemize ? ['-az', '--partial', '--itemize-changes'] : ['-avz', '--partial'];
 
         if ($this->interactive) {
             $options[] = '--progress';
@@ -75,7 +76,7 @@ class Rsync
             $this->verbose ? self::streamOutput(...) : null,
         );
 
-        if (! $result->successful()) {
+        if (!$result->successful()) {
             throw new RuntimeException(trim($result->errorOutput()) ?: 'rsync dry run failed');
         }
 
@@ -115,7 +116,7 @@ class Rsync
             SH;
 
         $result = $this->connection->run($script);
-        if (! $result->successful()) {
+        if (!$result->successful()) {
             throw new RuntimeException(trim($result->errorOutput()) ?: 'Could not inspect remote storage directories.');
         }
 
@@ -154,11 +155,7 @@ class Rsync
             $options[] = '--delete';
         }
 
-        $sshOption = [];
-
-        if (($port = $this->connection->sshPort()) !== null) {
-            $sshOption = ['-e', "ssh -p {$port}"];
-        }
+        $sshOption = ['-e', $this->connection->shell()];
 
         $remoteSpec = $this->connection->sshTarget().':'.$remotePath;
 
@@ -183,7 +180,7 @@ class Rsync
             $line = rtrim($line, "\r");
 
             if (preg_match('/^\*?deleting\s+(.+)$/', $line, $match)) {
-                if (! str_ends_with($match[1], '/')) {
+                if (!str_ends_with($match[1], '/')) {
                     $deletions[] = $match[1];
                 }
 

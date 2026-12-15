@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-15
+
+### Breaking
+
+- Craft database sync now requires MySQL and Craft’s default backup and restore commands on both endpoints. Upgrade the module on both sides before syncing. See the [upgrade guide](https://github.com/jorisnoo/craft-remote-sync/blob/3.0.0/UPGRADING.md).
+- Unattended pulls and pushes require a named remote and an explicit scope. Use `--files` with `--path`. Missing requested paths fail and applying file deletions requires an interactive terminal.
+- Production pushes require a remote named `production` or `prod`, its existing push permission and the new `allow_production_push` setting.
+
+### Added
+
+- Use `--json` for machine-readable checks, previews and results. JSON pushes and pruning require a matching preview ID via `--expect`.
+- Sync and prune lock the affected storage and record each run locally. Use `remote-sync/status` to see which steps finished and which backups remain after an interruption.
+
+### Fixed
+
+- Verify backup archives and transfer checksums before restore. Omit MySQL replication history from dumps and refuse an empty source database.
+- Stop before copying files when `craft up` or cache clearing fails. Preserve the remote snapshot and lock when the restore outcome is unknown.
+- Prune only the selected file when a plain SQL dump and a ZIP archive share a name.
+
 ## [2.1.0] - 2026-11-19
 
 ### Fixed

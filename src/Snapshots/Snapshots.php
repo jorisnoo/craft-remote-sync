@@ -8,9 +8,10 @@ use Noo\CraftRemoteSync\Process\SymfonyProcessRunner;
 use Noo\CraftRemoteSync\Remotes\Connection;
 use Noo\CraftRemoteSync\Remotes\RemoteInfo;
 use RuntimeException;
+use Symfony\Component\Process\Process;
 
 /**
- * Database snapshot lifecycle over Craft's native db/backup and db/restore.
+ * Database snapshot lifecycle over Craft's native remote-sync/db/backup and db/restore.
  *
  * Two kinds of files by prefix: an ephemeral transfer snapshot (remote-sync-),
  * always cleaned up, and a kept backup (pre-pull- or pre-push-) taken before a
@@ -31,6 +32,21 @@ class Snapshots
     ) {
         $this->runner = $runner ?? new SymfonyProcessRunner();
     }
+
+    public const ZIP_CHECK = <<<'PHP'
+        $zip = new ZipArchive();
+        if ($zip->open($argv[1], ZipArchive::CHECKCONS) !== true || $zip->numFiles !== 1) {
+            exit(1);
+        }
+        $entry = $zip->statIndex(0);
+        if (!$entry || !$entry['size'] || !str_ends_with($entry['name'], '.sql')) {
+            exit(1);
+        }
+        $file = $zip->getStream($entry['name']);
+        $hash = hash_init('crc32b');
+        exit($file && hash_update_stream($hash, $file) === $entry['size']
+            && hash_final($hash) === sprintf('%08x', $entry['crc']) ? 0 : 1);
+        PHP;
 
     // Naming
 
@@ -87,7 +103,7 @@ class Snapshots
     {
         $target = static::localDir().DIRECTORY_SEPARATOR.$name.'.sql';
 
-        $args = [PHP_BINARY, static::craftBinary(), 'db/backup', $target, '--overwrite', '--interactive=0'];
+        $args = [PHP_BINARY, static::craftBinary(), 'remote-sync/db/backup', $target, '--overwrite', '--interactive=0'];
 
         if ($zip) {
             $args[] = '--zip';
@@ -95,11 +111,16 @@ class Snapshots
 
         $result = $this->runner->run($args, $this->connection->transferTimeout());
 
-        if (! $result->successful()) {
+        if (!$result->successful()) {
             throw new RuntimeException('Failed to create local backup: '.trim($result->errorOutput()));
         }
 
-        return $zip ? "{$target}.zip" : $target;
+        $file = $zip ? "{$target}.zip" : $target;
+        if (!is_file($file) || !filesize($file)) {
+            throw new RuntimeException("Missing or empty database backup: {$file}");
+        }
+
+        return $file;
     }
 
     /**
@@ -110,18 +131,26 @@ class Snapshots
     public static function listLocal(): array
     {
         $dir = \Craft::$app->getPath()->getDbBackupPath(false);
-        $files = array_merge(glob($dir.'/*.sql') ?: [], glob($dir.'/*.sql.zip') ?: []);
+        $sql = glob($dir.'/*.sql');
+        $zip = glob($dir.'/*.sql.zip');
+        $files = $sql === false || $zip === false ? false : array_merge($sql, $zip);
+        if ($files === false || (file_exists($dir) && (!is_dir($dir) || !is_readable($dir) || !is_executable($dir)))) {
+            throw new RuntimeException('Cannot list local snapshots.');
+        }
         $snapshots = [];
 
         foreach ($files as $file) {
+            if (!is_file($file) || is_link($file) || ($mtime = filemtime($file)) === false) {
+                throw new RuntimeException('Invalid local snapshot inventory.');
+            }
             $snapshots[] = [
                 'name' => static::stripExtension(basename($file)),
                 'path' => $file,
-                'mtime' => (int) filemtime($file),
+                'mtime' => $mtime,
             ];
         }
 
-        usort($snapshots, fn (array $a, array $b) => $b['mtime'] <=> $a['mtime']);
+        usort($snapshots, fn (array $a, array $b) => [$b['mtime'], $b['path']] <=> [$a['mtime'], $a['path']]);
 
         return $snapshots;
     }
@@ -156,6 +185,9 @@ class Snapshots
     {
         $path = static::localPath($name);
 
+        if (!$this->verifyIntegrity($name)) {
+            throw new RuntimeException("Empty or missing backup: {$path}");
+        }
         static::sanitize($path);
 
         $args = [PHP_BINARY, static::craftBinary(), 'db/restore', $path, '--drop-all-tables', '--interactive=0'];
@@ -175,7 +207,7 @@ class Snapshots
         $this->ensureRemoteBackupDir();
 
         $target = escapeshellarg($this->info->backupDir().'/'.$name.'.sql');
-        $arguments = 'db/backup '.$target.($zip ? ' --zip' : '').' --overwrite --interactive=0';
+        $arguments = 'remote-sync/db/backup '.$target.($zip ? ' --zip' : '').' --overwrite --interactive=0';
 
         return $this->connection->craft($this->info, $arguments, $this->connection->transferTimeout());
     }
@@ -199,11 +231,18 @@ class Snapshots
         return $this->connection->run("rm -f {$sql} {$zip}", $this->connection->remoteTimeout());
     }
 
+    public function pruneRemoteFile(string $path): ProcessResult
+    {
+        $target = $this->info->backupDir().'/'.basename($path);
+
+        return $this->connection->run('rm -f '.escapeshellarg($target), $this->connection->remoteTimeout());
+    }
+
     public function download(string $name): ProcessResult
     {
         $dir = static::localDir();
 
-        if (! is_dir($dir)) {
+        if (!is_dir($dir)) {
             mkdir($dir, 0755, true);
         }
 
@@ -234,13 +273,15 @@ class Snapshots
     {
         $dir = escapeshellarg($this->info->backupDir());
         $names = "\\( -name '*.sql' -o -name '*.sql.zip' \\)";
-        $command = "{ find {$dir} -maxdepth 1 {$names} -exec stat -c '%Y %n' {} + 2>/dev/null"
-            ." || find {$dir} -maxdepth 1 {$names} -exec stat -f '%m %N' {} + 2>/dev/null; } | sort -rn || true";
+        $command = "if [ ! -e {$dir} ]; then test -x ".escapeshellarg($this->info->storagePath())."; exit $?; fi; "
+            ."test -d {$dir} && test -r {$dir} && test -x {$dir} || exit 1; "
+            ."if stat -c '%Y' {$dir} >/dev/null 2>&1; then fmt=\"-c\"; else fmt=\"-f\"; fi; "
+            ."if [ \"\$fmt\" = -c ]; then find {$dir} -maxdepth 1 -type f {$names} -exec stat -c '%Y %n' {} +; "
+            ."else find {$dir} -maxdepth 1 -type f {$names} -exec stat -f '%m %N' {} +; fi";
 
         $result = $this->connection->run($command, $this->connection->remoteTimeout());
-
-        if (! $result->successful()) {
-            return [];
+        if (!$result->successful()) {
+            throw new RuntimeException('Could not list remote snapshots.');
         }
 
         $snapshots = [];
@@ -248,8 +289,8 @@ class Snapshots
         foreach (array_filter(explode("\n", trim($result->output()))) as $line) {
             $parts = preg_split('/\s+/', trim($line), 2);
 
-            if ($parts === false || count($parts) !== 2) {
-                continue;
+            if (!$parts || count($parts) !== 2 || !ctype_digit($parts[0])) {
+                throw new RuntimeException('Invalid remote snapshot inventory.');
             }
 
             [$mtime, $path] = $parts;
@@ -259,6 +300,8 @@ class Snapshots
                 'mtime' => (int) $mtime,
             ];
         }
+
+        usort($snapshots, static fn ($a, $b) => [$b['mtime'], $b['path']] <=> [$a['mtime'], $a['path']]);
 
         return $snapshots;
     }
@@ -271,7 +314,7 @@ class Snapshots
             'mkdir -p '.escapeshellarg($this->info->backupDir()),
             $this->connection->remoteTimeout(),
         );
-        if (! $result->successful()) {
+        if (!$result->successful()) {
             throw new RuntimeException('Could not create remote backup directory '.$this->info->backupDir().': '.trim($result->errorOutput()));
         }
     }
@@ -282,12 +325,7 @@ class Snapshots
     private function rsyncBase(): array
     {
         // Snapshot names are unique per run; a partial dump is never resumed.
-        $args = ['rsync', '-az'];
-
-        if (($port = $this->connection->sshPort()) !== null) {
-            $args[] = '-e';
-            $args[] = "ssh -p {$port}";
-        }
+        $args = ['rsync', '-az', '-e', $this->connection->shell()];
 
         return $args;
     }
@@ -309,62 +347,91 @@ class Snapshots
     }
 
     /**
-     * Strip the MariaDB 10.5+ sandbox-mode header from a dump file. Older
-     * MariaDB `mysql` clients don't recognise the `\-` token and abort restore
-     * at line 1 with "Unknown command '\-'". A no-op on missing files, and on
-     * compressed archives whose header text is not reachable as plain lines.
+     * Only rewrite dumps with a MariaDB header. Never replace the source
+     * until the complete, nonempty payload can be read back from disk.
      */
     public static function sanitize(string $path): void
     {
-        if (! is_file($path)) {
+        if (!is_file($path)) {
             return;
         }
 
-        $handle = fopen($path, 'rb');
-        if ($handle === false) {
-            return;
+        $magic = file_get_contents($path, false, null, 0, 2);
+        if ($magic === false) {
+            throw new RuntimeException("Could not read backup: {$path}");
         }
-        $magic = fread($handle, 2);
-        fclose($handle);
-        $isGzipped = $magic === "\x1f\x8b";
-
-        $tmpPath = $path.'.sanitize.tmp';
-        $in = $isGzipped ? gzopen($path, 'rb') : fopen($path, 'rb');
-        $out = $isGzipped ? gzopen($tmpPath, 'wb') : fopen($tmpPath, 'wb');
-
-        if ($in === false || $out === false) {
-            if ($in !== false) {
-                $isGzipped ? gzclose($in) : fclose($in);
-            }
-            if ($out !== false) {
-                $isGzipped ? gzclose($out) : fclose($out);
-            }
-            @unlink($tmpPath);
-            throw new RuntimeException("Could not open backup for sanitization: {$path}");
+        $gzip = $magic === "\x1f\x8b";
+        if ($gzip) {
+            self::verifyArchive($path);
+        }
+        $prefix = $gzip ? 'compress.zlib://' : '';
+        $in = fopen($prefix.$path, 'rb');
+        if ($in === false) {
+            throw new RuntimeException("Could not read backup: {$path}");
         }
 
-        $readLine = $isGzipped ? 'gzgets' : 'fgets';
-        $write = $isGzipped ? 'gzwrite' : 'fwrite';
-        $eof = $isGzipped ? 'gzeof' : 'feof';
-
-        while (! $eof($in)) {
-            $line = $readLine($in);
-            if ($line === false) {
-                break;
+        $tmp = null;
+        $out = null;
+        try {
+            $first = fgets($in, 1024);
+            if ($first === false) {
+                throw new RuntimeException("Empty or unreadable backup: {$path}");
             }
-            // MariaDB 10.5+ emits either `/*M!999999\- …` or (historically) `/*!999999\- …`.
-            if (preg_match('~^/\*M?!999999\\\\-~', $line)) {
-                continue;
+            if (!preg_match('~^/\*M?!999999\\\\-~', $first)) {
+                return;
             }
-            $write($out, $line);
-        }
+            if (!str_ends_with($first, "\n")) {
+                throw new RuntimeException("Incomplete MariaDB header: {$path}");
+            }
 
-        $isGzipped ? gzclose($in) : fclose($in);
-        $isGzipped ? gzclose($out) : fclose($out);
-
-        if (! rename($tmpPath, $path)) {
-            @unlink($tmpPath);
-            throw new RuntimeException("Could not replace sanitized backup: {$path}");
+            $tmp = $path.'.sanitize.tmp';
+            $out = fopen($prefix.$tmp, 'wb');
+            if ($out === false) {
+                throw new RuntimeException("Could not open temporary backup: {$tmp}");
+            }
+            $hash = hash_init('sha256');
+            $bytes = 0;
+            while (!feof($in)) {
+                $chunk = fread($in, 65536);
+                if ($chunk === false || ($chunk === '' && !feof($in))) {
+                    throw new RuntimeException("Could not read backup: {$path}");
+                }
+                if ($chunk === '') {
+                    break;
+                }
+                if (fwrite($out, $chunk) !== strlen($chunk)) {
+                    throw new RuntimeException("Incomplete backup write: {$tmp}");
+                }
+                hash_update($hash, $chunk);
+                $bytes += strlen($chunk);
+            }
+            if (!$gzip && $bytes + strlen($first) !== fstat($in)['size']) {
+                throw new RuntimeException("Incomplete backup read: {$path}");
+            }
+            if (!fclose($out) || !fclose($in) || $bytes === 0) {
+                throw new RuntimeException("Incomplete backup: {$path}");
+            }
+            if ($gzip) {
+                self::verifyArchive($tmp);
+            }
+            if (hash_file('sha256', $prefix.$tmp) !== hash_final($hash) || !rename($tmp, $path)) {
+                throw new RuntimeException("Could not publish verified backup: {$path}");
+            }
+        } finally {
+            if (is_resource($in)) {
+                fclose($in);
+            }
+            if (is_resource($out)) {
+                fclose($out);
+            }
+            if ($tmp !== null && is_file($tmp)) {
+                @unlink($tmp);
+            }
         }
+    }
+
+    private static function verifyArchive(string $path): void
+    {
+        (new Process(['gzip', '-t', '--', $path]))->setTimeout(null)->mustRun();
     }
 }

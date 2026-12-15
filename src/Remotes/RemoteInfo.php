@@ -8,7 +8,6 @@ readonly class RemoteInfo
 {
     public const DB_TOOLS = [
         'mysql' => ['mysql', 'mysqldump'],
-        'pgsql' => ['psql', 'pg_dump'],
     ];
 
     /**
@@ -22,7 +21,10 @@ readonly class RemoteInfo
         public bool $hasRsync,
         public bool $backupDirWritable = false,
         public array $dbTools = [],
-    ) {}
+        public array $details = [],
+        public ?string $release = null,
+    ) {
+    }
 
     public function requirePhpBinary(Remote $remote): string
     {

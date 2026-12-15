@@ -101,3 +101,8 @@ test('only unambiguous remote prefixes are expanded', function () {
         ->and($registry->expandName('pr'))->toBe('pr')
         ->and($registry->expandName('missing'))->toBe('missing');
 });
+
+test('false or misspelled permission values never enable pushing', function (string $value) {
+    $remotes = ['staging' => ['host' => 'fixture.test', 'path' => '/srv/site', 'push' => $value]];
+    expect(registry(['remotes' => $remotes])->get('staging')->push)->toBeFalse();
+})->with(['false', 'disabled', 'typo']);

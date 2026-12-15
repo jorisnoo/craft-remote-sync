@@ -19,14 +19,14 @@ test('run builds ssh args without a port', function () {
     $fake = new FakeProcessRunner();
     conn('forge@server.test', $fake)->run('ls -la');
 
-    expect($fake->calls[0])->toBe('ssh forge@server.test ls -la');
+    expect($fake->calls[0])->toBe('ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no forge@server.test ls -la');
 });
 
 test('run builds ssh args with a port', function () {
     $fake = new FakeProcessRunner();
     conn('forge@server.test:2222', $fake)->run('ls -la');
 
-    expect($fake->calls[0])->toBe('ssh -p 2222 forge@server.test ls -la');
+    expect($fake->calls[0])->toBe('ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -p 2222 forge@server.test ls -la');
 });
 
 test('craft runs a command from the working path using the detected binary', function () {
@@ -35,7 +35,7 @@ test('craft runs a command from the working path using the detected binary', fun
 
     conn('forge@server.test', $fake)->craft($info, 'db/backup --zip');
 
-    expect($fake->calls[0])->toBe("ssh forge@server.test cd '/var/www/current' && 'php8.4' craft db/backup --zip");
+    expect($fake->calls[0])->toBe("ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no forge@server.test cd '/var/www/current' && 'php8.4' craft db/backup --zip");
 });
 
 test('craft refuses to run when the probe did not find compatible PHP', function () {

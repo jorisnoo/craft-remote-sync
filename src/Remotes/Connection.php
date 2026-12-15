@@ -29,9 +29,16 @@ class Connection
         $this->config = $config;
     }
 
+    public const SSH_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no'];
+
+    public function shell(): string
+    {
+        return 'ssh'.($this->sshPort() ? ' -p '.$this->sshPort() : '').' '.implode(' ', self::SSH_OPTIONS);
+    }
+
     public function run(string $command, ?int $timeout = null): ProcessResult
     {
-        return $this->runner->run($this->sshArgs([], $command), $timeout ?? $this->remoteTimeout());
+        return $this->runner->run($this->sshArgs(self::SSH_OPTIONS, $command), $timeout ?? $this->remoteTimeout());
     }
 
     /**
@@ -65,6 +72,10 @@ class Connection
             return 'unknown';
         }
 
+        if (!$result->successful()) {
+            throw new \RuntimeException('SSH connection failed. Check the configured host and key.');
+        }
+
         return 'ok';
     }
 
@@ -75,10 +86,10 @@ class Connection
         // port as the connection, and never scan a direct route for a proxy.
         $settings = $this->runner->run($this->sshArgs(['-G']), 10);
         $output = $settings->output();
-        if (! $settings->successful()
+        if (!$settings->successful()
             || preg_match('/^(?:proxycommand|proxyjump)[ \t]+(?!none[ \t]*\r?$).+/mi', $output)
-            || ! preg_match('/^hostname[ \t]+([\pL\pN_:][\pL\pN_.:%+-]*|\[[0-9a-f:.]+(?:%[\w.-]+)?\])[ \t]*\r?$/miu', $output, $host)
-            || ! preg_match('/^port[ \t]+(\d+)[ \t]*\r?$/mi', $output, $match)) {
+            || !preg_match('/^hostname[ \t]+([\pL\pN_:][\pL\pN_.:%+-]*|\[[0-9a-f:.]+(?:%[\w.-]+)?\])[ \t]*\r?$/miu', $output, $host)
+            || !preg_match('/^port[ \t]+(\d+)[ \t]*\r?$/mi', $output, $match)) {
             return null;
         }
 
@@ -93,7 +104,7 @@ class Connection
             10,
         );
 
-        if (! $result->successful()) {
+        if (!$result->successful()) {
             return null;
         }
 
@@ -120,8 +131,8 @@ class Connection
         // Older clients cannot force askpass instead of reading /dev/tty.
         // Leave enrollment to the operator rather than falling back to TOFU.
         $version = $this->runner->run(['ssh', '-V'], 5);
-        if (! $version->successful()
-            || ! preg_match('/OpenSSH_(\d+\.\d+)/', $version->errorOutput().$version->output(), $match)
+        if (!$version->successful()
+            || !preg_match('/OpenSSH_(\d+\.\d+)/', $version->errorOutput().$version->output(), $match)
             || version_compare($match[1], '8.4', '<')) {
             return false;
         }

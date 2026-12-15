@@ -40,7 +40,7 @@ class Probe
             );
         }
 
-        if (! $result->successful()) {
+        if (!$result->successful()) {
             $error = trim($result->errorOutput()) ?: trim($result->output());
 
             throw new RuntimeException("Cannot reach [{$remote->name}] ({$remote->host}): {$error}");
@@ -64,6 +64,7 @@ class Probe
             .'if [ -L "$BASE/current" ]; then WORK="$BASE/current"; ATOMIC=1; else WORK="$BASE"; ATOMIC=0; fi; '
             ."cd \"\$WORK\" || { echo {$marker}; exit 1; }; "
             .'echo "ATOMIC=$ATOMIC"; '
+            .'echo "RELEASE=$(pwd -P)"; '
             ."PHP=''; for candidate in {$escapedCandidates}; do "
             .'if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -r \'if (file_exists("vendor/composer/platform_check.php")) { require "vendor/composer/platform_check.php"; }\' >/dev/null 2>&1; then PHP="$candidate"; break; fi; '
             .'done; '
@@ -75,11 +76,14 @@ class Probe
             .'dir=storage/backups; for parent in storage .; do '
             .'[ ! -e "$dir" ] && [ ! -L "$dir" ] || break; dir="$parent"; done; '
             .'if [ -d "$dir" ] && [ -w "$dir" ] && [ -x "$dir" ]; then echo BACKUPS=1; else echo BACKUPS=0; fi; '
+            .'if [ -n "$PHP" ] && [ -f craft ]; then "$PHP" craft remote-sync/info --interactive=0; fi; '
             .'exit 0';
     }
 
     protected function parse(string $output, Remote $remote): RemoteInfo
     {
+        $details = [];
+        $release = null;
         $atomic = false;
         $phpBinary = null;
         $hasRsync = false;
@@ -89,8 +93,12 @@ class Probe
         foreach (preg_split('/\r?\n/', $output) ?: [] as $line) {
             $line = trim($line);
 
-            if (str_starts_with($line, 'ATOMIC=')) {
+            if (str_starts_with($line, 'RELEASE=')) {
+                $release = substr($line, 8);
+            } elseif (str_starts_with($line, 'ATOMIC=')) {
                 $atomic = substr($line, strlen('ATOMIC=')) === '1';
+            } elseif (str_starts_with($line, 'REMOTE_SYNC_JSON=')) {
+                $details = json_decode(substr($line, strlen('REMOTE_SYNC_JSON=')), true, flags: JSON_THROW_ON_ERROR);
             } elseif (str_starts_with($line, 'PHP=')) {
                 $value = substr($line, strlen('PHP='));
                 $phpBinary = $value !== '' ? $value : null;
@@ -105,12 +113,19 @@ class Probe
 
         $endsWithCurrent = str_ends_with($remote->path, '/current');
         $isAtomic = $atomic || $endsWithCurrent;
-        $workingPath = ($atomic && ! $endsWithCurrent) ? "{$remote->path}/current" : $remote->path;
+        $workingPath = ($atomic && !$endsWithCurrent) ? "{$remote->path}/current" : $remote->path;
+
+        if ($release !== null && (!preg_match('~\A/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\z~', $release)
+            || array_intersect(explode('/', $release), ['.', '..']))) {
+            throw new RuntimeException('Cannot resolve a safe absolute release path.');
+        }
 
         return new RemoteInfo(
             phpBinary: $phpBinary,
             isAtomic: $isAtomic,
-            workingPath: $workingPath,
+            workingPath: $release ?? $workingPath,
+            release: $release,
+            details: $details,
             hasRsync: $hasRsync,
             backupDirWritable: $backupDirWritable,
             dbTools: $dbTools,

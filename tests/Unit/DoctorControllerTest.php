@@ -8,11 +8,13 @@ use Noo\CraftRemoteSync\Tests\Support\FakeProcessRunner;
 
 function doctorChecks(?FakeProcessRunner $runner = null): DoctorController
 {
-    return new class($runner ?? new FakeProcessRunner()) extends DoctorController {
+    return new class ($runner ?? new FakeProcessRunner()) extends DoctorController {
         public array $passed = [];
         public array $failed = [];
 
-        public function __construct(private ProcessRunner $runner) {}
+        public function __construct(private ProcessRunner $runner)
+        {
+        }
 
         protected function processRunner(): ProcessRunner
         {
@@ -52,12 +54,10 @@ test('doctor reports backup permissions, rejected pinned PHP and the relevant mi
         ->and($doctor->passed)->not->toHaveKey('psql');
 });
 
-test('doctor recognizes complete PostgreSQL tools without requiring mysql', function () {
+test('doctor refuses non-MySQL databases even with PostgreSQL tools installed', function () {
     $doctor = doctorChecks();
     $doctor->inspectRemote(new RemoteInfo('/opt/php', false, '/app', true, true, ['psql', 'pg_dump']), 'pgsql');
-
-    expect($doctor->failed)->toBe([])
-        ->and($doctor->passed)->toHaveKeys(['psql', 'pg_dump', 'Backup directory']);
+    expect($doctor->failed)->toHaveKey('Database driver');
 });
 
 test('doctor shows the local rsync version without imposing a version threshold', function (string $line) {

@@ -18,7 +18,8 @@ class Planner
         private RemoteInfo $info,
         private Rsync $rsync,
         private ?string $localStoragePath = null,
-    ) {}
+    ) {
+    }
 
     /**
      * @param  list<string>  $paths
@@ -34,7 +35,7 @@ class Planner
         array $paths = []
     ): SyncPlan {
         [$fileChanges, $fileExcludes] = $files
-            ? $this->analyzeFiles(Direction::Pull, $paths)
+            ? $this->analyzeFiles(Direction::Pull, $paths, $delete)
             : [[], []];
 
         return new SyncPlan(
@@ -66,7 +67,7 @@ class Planner
         array $paths = []
     ): SyncPlan {
         [$fileChanges, $fileExcludes] = $files
-            ? $this->analyzeFiles(Direction::Push, $paths)
+            ? $this->analyzeFiles(Direction::Push, $paths, $delete)
             : [[], []];
 
         return new SyncPlan(
@@ -85,14 +86,10 @@ class Planner
     }
 
     /**
-     * Dry-run every path to discover transfers and deletable files. The
-     * dry-run always includes --delete so the preview can report what a
-     * deletion pass would remove, even when the user did not opt in.
-     *
      * @param  list<string>  $paths
      * @return array{0: array<string, FileChanges>, 1: array<string, list<string>>}
      */
-    protected function analyzeFiles(Direction $direction, array $paths): array
+    protected function analyzeFiles(Direction $direction, array $paths, bool $delete): array
     {
         $changes = [];
         foreach ($paths as $path) {
@@ -113,7 +110,7 @@ class Planner
             $storage = $this->localStoragePath ?? \Craft::$app->getPath()->getStoragePath(false);
             $localPath = $this->previewLocalPath($storage.DIRECTORY_SEPARATOR.$path);
 
-            if ($direction === Direction::Push && ! is_dir($localPath)) {
+            if ($direction === Direction::Push && !is_dir($localPath)) {
                 continue;
             }
 
@@ -122,7 +119,7 @@ class Planner
                     $direction,
                     "{$this->info->storagePath()}/{$path}/",
                     rtrim($localPath, '/').'/',
-                    delete: true,
+                    delete: $delete,
                 );
             } catch (RuntimeException $e) {
                 throw new RuntimeException("Could not analyze files for storage/{$path}: {$e->getMessage()}", previous: $e);
@@ -139,14 +136,14 @@ class Planner
      */
     private function previewLocalPath(string $path): string
     {
-        while (! is_dir($parent = dirname($path))) {
+        while (!is_dir($parent = dirname($path))) {
             if (file_exists($parent) || is_link($parent) || $parent === $path) {
                 throw new RuntimeException("Not a storage directory: {$parent}");
             }
             $path = $parent;
         }
 
-        if (! is_executable($parent) || ((file_exists($path) || is_link($path)) && ! is_dir($path))) {
+        if (!is_executable($parent) || ((file_exists($path) || is_link($path)) && !is_dir($path))) {
             throw new RuntimeException("Not an accessible storage directory: {$path}");
         }
 

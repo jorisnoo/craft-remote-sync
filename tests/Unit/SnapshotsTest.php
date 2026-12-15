@@ -5,6 +5,7 @@ use Noo\CraftRemoteSync\Remotes\Remote;
 use Noo\CraftRemoteSync\Remotes\RemoteInfo;
 use Noo\CraftRemoteSync\Snapshots\Snapshots;
 use Noo\CraftRemoteSync\Tests\Support\FakeProcessRunner;
+use Symfony\Component\Process\Process;
 
 /**
  * @return array{0: Snapshots, 1: FakeProcessRunner}
@@ -55,14 +56,14 @@ test('remotePath points at the remote backup dir', function () {
     expect($snap->remotePath('remote-sync-x'))->toBe('/var/www/storage/backups/remote-sync-x.sql');
 });
 
-test('createRemote ensures the dir, then runs db/backup plain', function () {
+test('createRemote ensures the dir, then runs remote-sync/db/backup plain', function () {
     [$snap, $fake] = snapshotsSetup();
 
     $snap->createRemote('pre-push-x');
 
     expect($fake->calls[0])->toContain("mkdir -p '/var/www/storage/backups'")
-        ->and(snapshotLine($fake, 'db/backup'))->toContain("craft db/backup '/var/www/storage/backups/pre-push-x.sql' --overwrite --interactive=0")
-        ->and(snapshotLine($fake, 'db/backup'))->not->toContain('--zip');
+        ->and(snapshotLine($fake, 'remote-sync/db/backup'))->toContain("craft remote-sync/db/backup '/var/www/storage/backups/pre-push-x.sql' --overwrite --interactive=0")
+        ->and(snapshotLine($fake, 'remote-sync/db/backup'))->not->toContain('--zip');
 });
 
 test('a failed remote mkdir stops before any dump is started', function () {
@@ -77,7 +78,7 @@ test('createRemote can zip a kept backup', function () {
 
     $snap->createRemote('pre-push-x', zip: true);
 
-    expect(snapshotLine($fake, 'db/backup'))->toContain("db/backup '/var/www/storage/backups/pre-push-x.sql' --zip --overwrite --interactive=0");
+    expect(snapshotLine($fake, 'remote-sync/db/backup'))->toContain("remote-sync/db/backup '/var/www/storage/backups/pre-push-x.sql' --zip --overwrite --interactive=0");
 });
 
 test('loadRemote restores with drop-all-tables', function () {
@@ -172,3 +173,58 @@ test('sanitize leaves headerless dumps intact', function () {
 test('sanitize is a no-op when the file is missing', function () {
     Snapshots::sanitize('/nonexistent/path/foo.sql');
 })->throwsNoExceptions();
+
+test('remote pruning targets exactly the selected format', function () {
+    [$snap, $fake] = snapshotsSetup();
+    $snap->pruneRemoteFile('/var/www/storage/backups/pre-push-a.sql.zip');
+    expect(snapshotLine($fake, 'rm -f'))->toEndWith("rm -f '/var/www/storage/backups/pre-push-a.sql.zip'");
+});
+
+test('sanitize preserves the source on incomplete input', function (string $input) {
+    $path = tempnam(sys_get_temp_dir(), 'sanitize');
+    file_put_contents($path, $input);
+    try {
+        expect(fn () => Snapshots::sanitize($path))->toThrow(RuntimeException::class)
+            ->and(file_get_contents($path))->toBe($input)
+            ->and(is_file($path.'.sanitize.tmp'))->toBeFalse();
+    } finally {
+        unlink($path);
+    }
+})->with([
+    'header only' => [strtok(mariaDumpWithHeader(), "\n")."\n"],
+    'truncated archive' => [substr(gzencode(mariaDumpWithHeader()), 0, -6)],
+]);
+
+test('sanitize refuses a short write without replacing the original dump', function () {
+    if (!function_exists('posix_setrlimit') || !function_exists('pcntl_signal')) {
+        $this->markTestSkipped('Requires POSIX file limits and signal handling.');
+    }
+
+    $path = tempnam(sys_get_temp_dir(), 'sanitize');
+    $original = mariaDumpWithHeader().str_repeat("SELECT 1;\n", 1000);
+    file_put_contents($path, $original);
+
+    // Limit the child only, leaving the test runner and other tests unaffected.
+    $script = <<<'PHP'
+        require $argv[1];
+        pcntl_signal(SIGXFSZ, SIG_IGN);
+        if (!posix_setrlimit(POSIX_RLIMIT_FSIZE, 2048, 2048)) {
+            exit(2);
+        }
+        try {
+            Noo\CraftRemoteSync\Snapshots\Snapshots::sanitize($argv[2]);
+        } catch (RuntimeException $e) {
+            exit(str_contains($e->getMessage(), 'Incomplete backup write') ? 0 : 3);
+        }
+        exit(1);
+        PHP;
+
+    try {
+        $process = new Process([PHP_BINARY, '-r', $script, dirname(__DIR__, 2).'/vendor/autoload.php', $path]);
+        $process->mustRun();
+        expect(file_get_contents($path))->toBe($original)
+            ->and(is_file($path.'.sanitize.tmp'))->toBeFalse();
+    } finally {
+        unlink($path);
+    }
+});

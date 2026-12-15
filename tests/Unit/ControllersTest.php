@@ -21,7 +21,10 @@ trait RecordsSyncConsole
     public string $output = '';
 
     // Yii option binding is exercised; do not invalidate the host's sudo session.
-    protected function checkRootUser(): bool { return true; }
+    protected function checkRootUser(): bool
+    {
+        return true;
+    }
 
     public function setProcessRunner(ProcessRunner $runner): void
     {
@@ -52,8 +55,40 @@ beforeEach(function () {
         ],
     ]) extends Application {
         public string $env = 'dev';
-        public function getConfig(): Config { return $this->get('config'); }
-        public function getPath(): Path { return $this->get('path'); }
+        public function getDb()
+        {
+            return new class () {
+                public string $dsn = 'fixture';
+                public function getIsMysql(): bool
+                {
+                    return true;
+                }
+                public function getIsMaria(): bool
+                {
+                    return false;
+                }
+                public function getSchema(): self
+                {
+                    return $this;
+                }
+                public function getTableNames(): array
+                {
+                    return ['posts'];
+                }
+                public function getIgnoredBackupTables(): array
+                {
+                    return [];
+                }
+            };
+        }
+        public function getConfig(): Config
+        {
+            return $this->get('config');
+        }
+        public function getPath(): Path
+        {
+            return $this->get('path');
+        }
     };
     $this->module = new Module('remote-sync', $this->app);
     $this->prompts = new BufferedConsoleOutput();
@@ -61,10 +96,14 @@ beforeEach(function () {
     $this->configure = function (array $config): void {
         file_put_contents($this->root.'/remote-sync.php', '<?php return '.var_export($config, true).';');
     };
-    $this->pull = new class ('pull', $this->module, ['interactive' => false]) extends PullController { use RecordsSyncConsole; };
-    $this->push = new class ('push', $this->module, ['interactive' => false]) extends PushController { use RecordsSyncConsole; };
+    $this->pull = new class ('pull', $this->module, ['interactive' => false]) extends PullController {
+        use RecordsSyncConsole;
+    };
+    $this->push = new class ('push', $this->module, ['interactive' => false]) extends PushController {
+        use RecordsSyncConsole;
+    };
     // No external programs are run. Materialize only a harmless downloaded file in the temporary project.
-    $this->runner = new class extends FakeProcessRunner {
+    $this->runner = new class () extends FakeProcessRunner {
         public ?string $throwOn = null;
 
         public function run(array|string $command, ?int $timeout = null, ?callable $onOutput = null, bool $tty = false): ProcessResult
@@ -73,6 +112,9 @@ beforeEach(function () {
             $line = end($this->calls);
             if ($this->throwOn !== null && str_contains($line, $this->throwOn)) {
                 throw new RuntimeException('step timed out');
+            }
+            if (is_array($command) && ($command[2] ?? null) === 'remote-sync/db/backup') {
+                file_put_contents($command[3].(in_array('--zip', $command, true) ? '.zip' : ''), "-- fixture\n");
             }
             if (is_array($command) && $command[0] === 'rsync') {
                 $source = $command[count($command) - 2];
@@ -88,7 +130,10 @@ beforeEach(function () {
         $command->setProcessRunner($this->runner);
         $command->force = true;
     }
-    $this->remote = ['host' => 'server.test', 'path' => '/srv/craft', 'push' => true];
+    $this->probe = "PHP=php\nRSYNC=1\nDB_TOOL=mysql\nDB_TOOL=mysqldump\nBACKUPS=1\nREMOTE_SYNC_JSON=".json_encode([
+        'environment' => 'staging', 'driver' => 'mysql', 'protocol' => 1, 'tables' => ['posts'], 'database_id' => 'remote',
+    ])."\n";
+    $this->remote = ['host'  => 'server.test', 'path' => '/srv/craft', 'push' => true];
 });
 
 afterEach(function () {
@@ -106,25 +151,26 @@ test('module config replaces empty lists while preserving nested defaults', func
 test('production and per-remote push gates stop even a forced command before any process', function () {
     ($this->configure)(['remotes' => ['production' => array_merge($this->remote, ['push' => false])]]);
     $this->app->env = 'production';
-    expect($this->pull->actionIndex('prod'))->toBe(ExitCode::UNSPECIFIED_ERROR);
+    expect($this->pull->actionIndex('production'))->toBe(ExitCode::UNSPECIFIED_ERROR);
     $this->app->env = 'dev';
-    expect($this->push->actionIndex('prod'))->toBe(ExitCode::UNSPECIFIED_ERROR)
+    expect($this->push->actionIndex('production'))->toBe(ExitCode::UNSPECIFIED_ERROR)
         ->and($this->prompts->content())->toContain('Refusing to run in production', 'Push is not allowed for remote [production]')
         ->and($this->runner->calls)->toBe([]);
 });
 
 test('files-only pull rejects a backup path override before preview or transfer', function () {
     ($this->configure)(['remotes' => ['staging' => $this->remote]]);
-    $this->runner->stub('ATOMIC=', "PHP=php\nRSYNC=1\n");
+    $this->runner->stub('ATOMIC=', $this->probe);
     $this->pull->files = true;
     $this->pull->path = 'app,backups';
-    expect($this->pull->actionIndex('stag'))->toBe(ExitCode::UNSPECIFIED_ERROR)
-        ->and($this->runner->calls)->toHaveCount(2)
+    expect($this->pull->actionIndex('staging'))->toBe(2)
+        ->and($this->runner->calls)->toBe([])
         ->and($this->prompts->content())->toContain('backups');
 });
 
 test('a rejected PHP pin aborts before running steps and suggests doctor', function () {
     ($this->configure)(['remotes' => ['staging' => $this->remote + ['php_binary' => 'php-pinned']]]);
+    $this->pull->database = true;
     $this->runner->stub('ATOMIC=', "PHP=\nRSYNC=1\n");
     expect($this->pull->actionIndex('staging'))->toBe(ExitCode::UNSPECIFIED_ERROR)
         ->and($this->runner->calls)->toHaveCount(2)
@@ -136,7 +182,10 @@ test('unknown host without a displayable fingerprint never prompts for acceptanc
     $this->runner->stub('BatchMode=yes', stderr: 'Host key verification failed', exitCode: 255);
     $pull = new class ('pull', $this->module) extends PullController {
         use RecordsSyncConsole;
-        protected function isInteractive(): bool { return true; }
+        protected function isInteractive(): bool
+        {
+            return true;
+        }
     };
     $pull->setProcessRunner($this->runner);
     $pull->database = true;
@@ -147,40 +196,42 @@ test('unknown host without a displayable fingerprint never prompts for acceptanc
 
 test('pull restores retain the download on exception and print both recovery paths', function () {
     ($this->configure)(['remotes' => ['staging' => $this->remote]]);
-    $this->runner->stub('ATOMIC=', "PHP=php\nRSYNC=1\n");
+    $this->runner->stub('ATOMIC=', $this->probe);
     $this->runner->throwOn = 'db/restore';
     $this->pull->database = $this->pull->discardSnapshot = true;
     expect($this->pull->actionIndex('staging'))->toBe(ExitCode::UNSPECIFIED_ERROR)
         ->and($this->prompts->content())->toContain('step timed out')
         ->and($this->pull->output)->toContain('Restore it with: craft db/restore', 'The downloaded snapshot was kept at:')
         ->and(glob($this->root.'/storage/backups/remote-sync-*.sql'))->toHaveCount(1)
-        ->and(end($this->runner->calls))->toContain('rm -f', '/remote-sync-');
+        ->and(implode(' ', $this->runner->calls))->toContain('rm -f', '/remote-sync-');
 });
 
-test('push restore exceptions report the remote safety backup and clean the transfer only', function () {
+test('push restore exceptions report the remote safety backup and retain an uncertain transfer', function () {
     ($this->configure)(['remotes' => ['staging' => $this->remote]]);
-    $this->runner->stub('ATOMIC=', "PHP=php\nRSYNC=1\n");
+    $this->runner->stub('ATOMIC=', $this->probe);
     $this->runner->throwOn = 'db/restore';
     $this->push->database = true;
     expect($this->push->actionIndex('staging'))->toBe(ExitCode::UNSPECIFIED_ERROR)
         ->and($this->push->output)->toContain('Restore it on [staging]', '/pre-push-')
-        ->and(end($this->runner->calls))->toContain('rm -f', '/remote-sync-')->not->toContain('pre-push-');
+        ->and(implode(' ', $this->runner->calls))->not->toContain('rm -f');
 });
 
 test('failed remote dump or upload already has its removal registered', function (string $direction, string $failure) {
     ($this->configure)(['remotes' => ['staging' => $this->remote]]);
-    $this->runner->stub('ATOMIC=', "PHP=php\nRSYNC=1\n")->stub($failure, stderr: 'failed', exitCode: 1);
+    $this->runner->stub('ATOMIC=', $this->probe)->stub($failure, stderr: 'failed', exitCode: 1);
     $controller = $this->$direction;
     $controller->database = $controller->noBackup = true;
     expect($controller->actionIndex('staging'))->toBe(ExitCode::UNSPECIFIED_ERROR)
-        ->and(end($this->runner->calls))->toContain('rm -f', '/remote-sync-');
-})->with([['pull', 'db/backup'], ['push', 'rsync -az']]);
+        ->and(implode(' ', $this->runner->calls))->toContain('rm -f', '/remote-sync-');
+})->with([['pull', 'remote-sync/db/backup'], ['push', 'rsync -az']]);
 
 test('prune rejects a malformed Yii option before deleting anything', function () {
     $dir = $this->app->getPath()->getDbBackupPath();
     file_put_contents($dir.'/pre-pull-new.sql', '-- fixture');
-    $prune = new class ('prune', $this->module, ['interactive' => false]) extends PruneController { use RecordsSyncConsole; };
-    expect($prune->runAction('index', ['local' => true, 'force' => true, 'keep' => 'ten']))->toBe(ExitCode::USAGE)
+    $prune = new class ('prune', $this->module, ['interactive' => false]) extends PruneController {
+        use RecordsSyncConsole;
+    };
+    expect($prune->runAction('index', ['local' => true, 'force' => true, 'keep' => 'ten']))->toBe(2)
         ->and(is_file($dir.'/pre-pull-new.sql'))->toBeTrue();
 });
 
@@ -191,7 +242,145 @@ test('prune keeps independent budgets and never selects unrelated files by defau
             touch("{$dir}/{$group}-{$age}.sql", $time);
         }
     }
-    $prune = new class ('prune', $this->module, ['interactive' => false]) extends PruneController { use RecordsSyncConsole; };
+    $prune = new class ('prune', $this->module, ['interactive' => false]) extends PruneController {
+        use RecordsSyncConsole;
+    };
     expect($prune->runAction('index', ['local' => true, 'force' => true, 'keep' => '1']))->toBe(ExitCode::OK)
         ->and(array_map('basename', glob($dir.'/*.sql')))->toBe(['craft-new.sql', 'craft-old.sql', 'pre-pull-new.sql', 'pre-push-new.sql', 'remote-sync-new.sql']);
+});
+
+test('pruning one format leaves the newer backup with the same basename', function () {
+    $dir = $this->app->getPath()->getDbBackupPath();
+    touch($dir.'/pre-pull-a.sql', 1000);
+    touch($dir.'/pre-pull-a.sql.zip', 2000);
+    $prune = new class ('prune', $this->module, ['interactive' => false]) extends PruneController {
+        use RecordsSyncConsole;
+    };
+    expect($prune->runAction('index', ['local' => true, 'force' => true, 'keep' => '1']))->toBe(ExitCode::OK)
+        ->and(array_map('basename', glob($dir.'/*.sql*')))->toBe(['pre-pull-a.sql.zip']);
+});
+
+test('rejects ambiguous agent requests before SSH', function (array $arguments) {
+    ($this->configure)(['remotes' => ['staging' => $this->remote]]);
+    $code = $this->pull->runAction('index', ['staging', 'json' => true, 'force' => true] + $arguments);
+    expect($code)->toBe(2)
+        ->and(json_decode($this->pull->output, true, flags: JSON_THROW_ON_ERROR)['error']['code'])->toBe('invalid_request')
+        ->and($this->runner->calls)->toBeEmpty();
+})->with([
+    [['path' => 'app/public']],
+    [['database' => true, 'path' => 'app']],
+    [['database' => true, 'noBackup' => true]],
+    [['files' => true, 'delete' => true]],
+]);
+
+test('rejects unsupported remote databases before any backup', function () {
+    ($this->configure)(['remotes' => ['staging' => $this->remote]]);
+    $this->runner->stub('ATOMIC=', str_replace('"mysql"', '"pgsql"', $this->probe));
+    $this->pull->database = $this->pull->json = true;
+    expect($this->pull->actionIndex('staging'))->toBe(1)
+        ->and(json_decode($this->pull->output, true)['error']['code'])->toBe('unsupported_driver')
+        ->and(implode(' ', $this->runner->calls))->not->toContain('remote-sync/db/backup', 'db/restore');
+});
+
+test('maintenance failures stop before files and leave a partial receipt', function (string $direction, string $failure) {
+    ($this->configure)(['remotes' => ['staging' => $this->remote]]);
+    mkdir($this->root.'/storage/app', 0700, true);
+    $this->runner->stub('ATOMIC=', $this->probe)->stub($failure, stderr: 'private diagnostic', exitCode: 1);
+    $controller = $this->$direction;
+    $controller->force = false;
+    $args = ['staging', 'database' => true, 'files' => true, 'json' => true];
+    expect($controller->runAction('index', $args + ['dryRun' => true]))->toBe(0);
+    $plan = json_decode($controller->output, true, flags: JSON_THROW_ON_ERROR);
+    expect($plan['status'])->toBe('planned')
+        ->and($plan['plan']['database']['driver'])->toBe('mysql')
+        ->and(is_dir($this->root.'/storage/.remote-sync'))->toBeFalse();
+    $controller->output = '';
+    expect($controller->runAction('index', $args + ['dryRun' => false, 'force' => true, 'expect' => $plan['plan_id']]))->toBe(1);
+    $result = json_decode($controller->output, true, flags: JSON_THROW_ON_ERROR);
+    expect($result['status'])->toBe('partial')
+        ->and($result['database'])->toBe('imported')
+        ->and($result['files'])->toBe('not_started')
+        ->and($result['error']['code'])->toBe('maintenance_failed')
+        ->and($result['backup']['verified'])->toBeTrue()
+        ->and($controller->output)->not->toContain('private diagnostic', "\033")
+        ->and(trim($controller->output))->toBe(file_get_contents($this->root.'/storage/.remote-sync/'.$result['run_id'].'.json'));
+})->with([['pull', ' up --interactive=0'], ['pull', 'clear-caches/all'], ['push', ' up --interactive=0']]);
+
+test('an SSH disconnect during restore preserves the remote lock and transfer', function () {
+    ($this->configure)(['remotes' => ['staging' => $this->remote]]);
+    $this->runner->stub('ATOMIC=', $this->probe)->stub('db/restore', exitCode: 255);
+    $this->push->database = $this->push->json = $this->push->dryRun = true;
+    $this->push->force = false;
+    expect($this->push->actionIndex('staging'))->toBe(0);
+    $this->push->expect = json_decode($this->push->output, true)['plan_id'];
+    $this->push->output = '';
+    $this->push->dryRun = false;
+    $this->push->force = true;
+    expect($this->push->actionIndex('staging'))->toBe(1)
+        ->and(json_decode($this->push->output, true)['status'])->toBe('unknown')
+        ->and(implode(' ', $this->runner->calls))->not->toContain('rm -f', 'rmdir', 'craft up');
+});
+
+test('a failed remote inventory is not an empty prune', function () {
+    ($this->configure)(['remotes' => ['staging' => $this->remote]]);
+    $this->runner->stub('ATOMIC=', $this->probe)->stub('find ', stderr: 'failed', exitCode: 1);
+    $prune = new class ('prune', $this->module) extends PruneController {
+        use RecordsSyncConsole;
+    };
+    $prune->setProcessRunner($this->runner);
+    expect($prune->runAction('index', ['staging', 'json' => true, 'remote' => true, 'dryRun' => true]))->toBe(1)
+        ->and(json_decode($prune->output, true)['status'])->toBe('failed')
+        ->and(implode(' ', $this->runner->calls))->not->toContain('rm -f');
+});
+
+test('an explicitly requested missing path blocks the entire operation', function () {
+    ($this->configure)(['remotes' => ['staging' => $this->remote]]);
+    $this->runner->stub('ATOMIC=', $this->probe)->stub('set -f', "MISSING=nonexistent\n");
+    $this->pull->files = $this->pull->json = $this->pull->database = true;
+    $this->pull->path = 'nonexistent';
+    expect($this->pull->actionIndex('staging'))->toBe(1)
+        ->and(json_decode($this->pull->output, true)['error']['code'])->toBe('source_missing')
+        ->and(implode(' ', $this->runner->calls))->not->toContain('remote-sync/db/backup');
+});
+
+test('an empty MySQL source cannot replace the destination', function () {
+    ($this->configure)(['remotes' => ['staging' => $this->remote]]);
+    $this->runner->stub('ATOMIC=', str_replace('["posts"]', '[]', $this->probe));
+    $this->pull->database = $this->pull->json = true;
+    expect($this->pull->actionIndex('staging'))->toBe(1)
+        ->and(json_decode($this->pull->output, true)['error']['code'])->toBe('empty_source')
+        ->and(implode(' ', $this->runner->calls))->not->toContain('db/backup', 'db/restore');
+});
+
+test('checksum failures block the restore and keep the verified safety backup', function () {
+    ($this->configure)(['remotes' => ['staging' => $this->remote]]);
+    $this->runner->stub('ATOMIC=', $this->probe)->stub('hash_file(', exitCode: 1);
+    $this->pull->database = $this->pull->json = true;
+    expect($this->pull->actionIndex('staging'))->toBe(1);
+    $result = json_decode($this->pull->output, true, flags: JSON_THROW_ON_ERROR);
+    expect($result['error']['code'])->toBe('corrupt_snapshot')
+        ->and($result['database'])->toBe('not_started')
+        ->and(is_file($result['backup']['path']))->toBeTrue()
+        ->and(implode(' ', $this->runner->calls))->not->toContain('db/restore');
+});
+
+test('missing local mysql blocks Craft before it can drop tables', function () {
+    ($this->configure)(['remotes' => ['staging' => $this->remote]]);
+    $this->runner->stub('ATOMIC=', $this->probe)->stub('command -v mysql &&', exitCode: 1);
+    $this->pull->database = $this->pull->json = true;
+    expect($this->pull->actionIndex('staging'))->toBe(1)
+        ->and(json_decode($this->pull->output, true)['error']['code'])->toBe('missing_prerequisite')
+        ->and(implode(' ', $this->runner->calls))->not->toContain('db/backup', 'db/restore');
+});
+
+test('an invalid backup archive is removed and never advertised for recovery', function () {
+    ($this->configure)(['remotes' => ['staging' => $this->remote]]);
+    $this->runner->stub('ATOMIC=', $this->probe)->stub('ZipArchive', exitCode: 1);
+    $this->pull->database = $this->pull->json = true;
+    expect($this->pull->actionIndex('staging'))->toBe(1);
+    $result = json_decode($this->pull->output, true, flags: JSON_THROW_ON_ERROR);
+    expect($result['error']['code'])->toBe('backup_failed')
+        ->and($result['backup']['verified'])->toBeFalse()
+        ->and(glob($this->root.'/storage/backups/pre-pull-*'))->toBe([])
+        ->and(implode(' ', $this->runner->calls))->not->toContain('db/restore');
 });
