@@ -53,7 +53,7 @@ class PlanRenderer
             $this->detail('After import', 'craft up, clear-caches');
         } else {
             $this->detail('Remote backup', $plan->backup ? $plan->backupName : 'skipped (--no-backup)');
-            $this->detail('After load', 'craft up on the remote');
+            $this->detail('After load', 'craft up, clear-caches on the remote');
         }
 
         $this->controller->stdout("  The entire database will be dropped and replaced.\n", Console::FG_YELLOW);
