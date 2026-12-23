@@ -304,7 +304,7 @@ test('maintenance failures stop before files and leave a partial receipt', funct
         ->and($result['backup']['verified'])->toBeTrue()
         ->and($controller->output)->not->toContain('private diagnostic', "\033")
         ->and(trim($controller->output))->toBe(file_get_contents($this->root.'/storage/.remote-sync/'.$result['run_id'].'.json'));
-})->with([['pull', ' up --interactive=0'], ['pull', 'clear-caches/all'], ['push', ' up --interactive=0']]);
+})->with([['pull', ' up --interactive=0'], ['pull', 'clear-caches/all'], ['push', ' up --interactive=0'], ['push', 'clear-caches/all']]);
 
 test('an SSH disconnect during restore preserves the remote lock and transfer', function () {
     ($this->configure)(['remotes' => ['staging' => $this->remote]]);

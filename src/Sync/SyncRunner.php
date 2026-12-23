@@ -77,7 +77,7 @@ final class SyncRunner
                 throw new SyncFailure('empty_source', 'The source has no tables. Verify the database connection.');
             }
             $db = ['driver' => 'mysql', 'drop' => $target['tables'], 'replace' => $source['tables'],
-                'ignored_data' => $source['ignored_data'] ?? [], 'maintenance' => $this->push ? ['up'] : ['up', 'clear-caches/all']];
+                'ignored_data' => $source['ignored_data'] ?? [], 'maintenance' => ['up', 'clear-caches/all']];
         }
         $paths = $request->paths;
 
@@ -275,7 +275,7 @@ final class SyncRunner
             throw $e;
         }
         $this->run->result['database'] = 'imported';
-        foreach ($this->push ? ['up'] : ['up', 'clear-caches/all'] as $command) {
+        foreach (['up', 'clear-caches/all'] as $command) {
             $this->run->start($command, "Running craft {$command}");
             $timeout = $this->connection->transferTimeout();
             $result = $this->push
