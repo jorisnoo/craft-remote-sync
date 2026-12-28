@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-28
+
 ### Fixed
 
 - Clear all caches on the remote after a database push, as a pull already does locally. The remote could keep serving cached content from the replaced database. If clearing fails, the push stops before copying files.
