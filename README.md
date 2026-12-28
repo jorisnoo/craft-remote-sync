@@ -146,7 +146,7 @@ Missing configured sources are skipped. An explicit missing source fails. `stora
 craft remote-sync/push [remote] [--database] [--files] [--no-backup] [--delete] [--path=app,uploads] [--dry-run] [--force]
 ```
 
-Push requires the remote to have `push` enabled, asks for a typed `yes` confirmation unless `--force` is supplied, and needs an explicit scope when run non-interactively. It backs up the remote database (`pre-push-*`) before uploading and restoring your local one, then runs `craft up` on the remote.
+Push requires the remote to have `push` enabled, asks for a typed `yes` confirmation unless `--force` is supplied, and needs an explicit scope when run non-interactively. It backs up the remote database (`pre-push-*`) before uploading and restoring your local one, then runs `craft up` and clears all caches on the remote, including page caches from plugins such as Blitz.
 
 ### Doctor
 
