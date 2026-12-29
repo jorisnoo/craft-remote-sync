@@ -454,3 +454,15 @@ test('Ctrl+C declines a locked confirmation and allows another run', function (s
         Prompt::interactive(false);
     }
 })->with(['pull', 'push', 'prune']);
+
+test('a blocked parent stops a configured nested push before transfer', function () {
+    ($this->configure)(['remotes' => ['staging' => $this->remote], 'paths' => ['app/media/uploads']]);
+    mkdir($this->root.'/storage/app/media/uploads', 0700, true);
+    $this->runner->stub('ATOMIC=', $this->probe)
+        ->stub("mkdir -p '/srv/craft/storage/app/media'", stderr: 'Not a directory', exitCode: 1);
+    $this->push->files = true;
+    expect($this->push->actionIndex('staging'))->toBe(1)
+        ->and($this->prompts->content())->toContain('Not a directory')
+        ->and(implode("\n", $this->runner->calls))->not->toContain('rsync -avz -e')
+        ->and(is_dir($this->root.'/storage/.remote-sync/active'))->toBeFalse();
+});

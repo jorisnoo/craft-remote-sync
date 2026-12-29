@@ -148,9 +148,18 @@ final class SyncRunner
                 }
                 $this->run->result['files'] = 'in_progress';
                 $this->run->start('files:'.$path, "Syncing storage/{$path}", true);
+                $remote = $this->info->storagePath()."/{$path}";
+                // Portable rsync creates only the final directory.
+                if ($this->push && str_contains($path, '/')) {
+                    $this->check(
+                        $this->connection->run('mkdir -p '.escapeshellarg(dirname($remote))),
+                        'transfer_failed',
+                        'Check the remote storage directory and permissions before retrying only the file scope.'
+                    );
+                }
                 $result = $this->rsync->transfer(
                     $plan->direction,
-                    $this->info->storagePath()."/{$path}/",
+                    $remote.'/',
                     rtrim($local, '/').'/',
                     $plan->fileExcludes[$path] ?? [],
                     $plan->delete,
