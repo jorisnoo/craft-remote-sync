@@ -4,10 +4,11 @@ namespace Noo\CraftRemoteSync\console\controllers;
 
 use craft\console\Controller;
 
-use function Laravel\Prompts\confirm;
 use function Laravel\Prompts\error;
 use function Laravel\Prompts\info;
 
+use Laravel\Prompts\ConfirmPrompt;
+use Noo\CraftRemoteSync\console\Confirmation;
 use Noo\CraftRemoteSync\console\traits\ResolvesRemote;
 use Noo\CraftRemoteSync\Remotes\Connection;
 use Noo\CraftRemoteSync\Remotes\Probe;
@@ -111,7 +112,7 @@ class PruneController extends Controller
                 throw new SyncFailure('confirmation_required', 'Confirmation required: re-run with --force.');
             }
 
-            return $force || confirm(label: "Delete {$count} snapshots?", default: false);
+            return $force || Confirmation::ask(new ConfirmPrompt(label: "Delete {$count} snapshots?", default: false));
         });
         if (!$run->json) {
             foreach ($run->result['deleted'] as $side => $count) {

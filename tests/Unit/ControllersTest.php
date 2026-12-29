@@ -10,6 +10,7 @@ use Noo\CraftRemoteSync\console\controllers\PushController;
 use Noo\CraftRemoteSync\Module;
 use Noo\CraftRemoteSync\Process\ProcessResult;
 use Noo\CraftRemoteSync\Process\ProcessRunner;
+use Noo\CraftRemoteSync\Process\SymfonyProcessRunner;
 use Noo\CraftRemoteSync\Tests\Support\FakeProcessRunner;
 use yii\console\Application;
 use yii\console\ExitCode;
@@ -102,14 +103,19 @@ beforeEach(function () {
     $this->push = new class ('push', $this->module, ['interactive' => false]) extends PushController {
         use RecordsSyncConsole;
     };
-    // No external programs are run. Materialize only a harmless downloaded file in the temporary project.
+    // Only lock operations can opt into a local shell in the temporary project.
     $this->runner = new class () extends FakeProcessRunner {
+        public ?string $lockRoot = null;
         public ?string $throwOn = null;
 
         public function run(array|string $command, ?int $timeout = null, ?callable $onOutput = null, bool $tty = false): ProcessResult
         {
             $result = parent::run($command, $timeout, $onOutput, $tty);
             $line = end($this->calls);
+            if ($this->lockRoot && is_array($command) && $command[0] === 'ssh'
+                && str_contains(end($command), $this->lockRoot.'/storage/.remote-sync')) {
+                return (new SymfonyProcessRunner())->run(['sh', '-c', end($command)], 5);
+            }
             if ($this->throwOn !== null && str_contains($line, $this->throwOn)) {
                 throw new RuntimeException('step timed out');
             }
@@ -383,4 +389,80 @@ test('an invalid backup archive is removed and never advertised for recovery', f
         ->and($result['backup']['verified'])->toBeFalse()
         ->and(glob($this->root.'/storage/backups/pre-pull-*'))->toBe([])
         ->and(implode(' ', $this->runner->calls))->not->toContain('db/restore');
+});
+
+test('Ctrl+C declines a locked confirmation and allows another run', function (string $action) {
+    $this->remote['path'] = $this->runner->lockRoot = $this->root.'/remote';
+    ($this->configure)(['remotes' => ['staging' => $this->remote]]);
+    $this->runner->stub('ATOMIC=', $this->probe);
+    $command = match ($action) {
+        'pull' => new class ('pull', $this->module) extends PullController {
+            use RecordsSyncConsole;
+            protected function isInteractive(): bool
+            {
+                return true;
+            }
+        },
+        'push' => new class ('push', $this->module) extends PushController {
+            use RecordsSyncConsole;
+            protected function isInteractive(): bool
+            {
+                return true;
+            }
+        },
+        'prune' => new class ('prune', $this->module) extends PruneController {
+            use RecordsSyncConsole;
+            protected function isInteractive(): bool
+            {
+                return true;
+            }
+        },
+    };
+    $command->setProcessRunner($this->runner);
+    if ($action === 'prune') {
+        $command->local = true;
+        $command->keep = 0;
+        $file = $this->app->getPath()->getDbBackupPath().'/pre-pull-old.sql';
+        touch($file);
+    } else {
+        $command->database = true;
+    }
+    $dir = $this->root.'/storage/.remote-sync';
+    $previous = static fn () => throw new RuntimeException('Unexpected prompt exit');
+    Prompt::cancelUsing($previous);
+    try {
+        // Even a fully typed yes must not count until submitted.
+        Prompt::fake($action === 'push' ? ['y', 'e', 's', "\x03"] : ["\x03"]);
+        expect($command->actionIndex($action === 'prune' ? null : 'staging'))->toBe(0);
+        $receipt = json_decode(file_get_contents(glob("$dir/*.json")[0]), true);
+        expect($receipt['status'])->toBe('cancelled')
+            ->and($receipt['steps'])->toBe([])
+            ->and(is_dir("$dir/active"))->toBeFalse();
+        if ($action === 'prune') {
+            expect(is_file($file))->toBeTrue();
+        } else {
+            $remoteDir = $this->runner->lockRoot.'/storage/.remote-sync';
+            expect(is_dir($remoteDir))->toBeTrue()
+                ->and(is_dir($remoteDir.'/active'))->toBeFalse();
+        }
+        Prompt::fake(["\x03"]);
+        expect(fn () => \Laravel\Prompts\confirm('Another prompt'))->toThrow(RuntimeException::class, 'Unexpected prompt exit');
+        $command->force = true;
+        expect($command->actionIndex($action === 'prune' ? null : 'staging'))->toBe(0);
+    } finally {
+        Prompt::cancelUsing(null);
+        Prompt::interactive(false);
+    }
+})->with(['pull', 'push', 'prune']);
+
+test('a blocked parent stops a configured nested push before transfer', function () {
+    ($this->configure)(['remotes' => ['staging' => $this->remote], 'paths' => ['app/media/uploads']]);
+    mkdir($this->root.'/storage/app/media/uploads', 0700, true);
+    $this->runner->stub('ATOMIC=', $this->probe)
+        ->stub("mkdir -p '/srv/craft/storage/app/media'", stderr: 'Not a directory', exitCode: 1);
+    $this->push->files = true;
+    expect($this->push->actionIndex('staging'))->toBe(1)
+        ->and($this->prompts->content())->toContain('Not a directory')
+        ->and(implode("\n", $this->runner->calls))->not->toContain('rsync -avz -e')
+        ->and(is_dir($this->root.'/storage/.remote-sync/active'))->toBeFalse();
 });

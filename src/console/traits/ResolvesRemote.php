@@ -10,9 +10,11 @@ use function Laravel\Prompts\error;
 use function Laravel\Prompts\info;
 use function Laravel\Prompts\select;
 use function Laravel\Prompts\table;
-use function Laravel\Prompts\text;
 use function Laravel\Prompts\warning;
 
+use Laravel\Prompts\ConfirmPrompt;
+use Laravel\Prompts\TextPrompt;
+use Noo\CraftRemoteSync\console\Confirmation;
 use Noo\CraftRemoteSync\Module;
 use Noo\CraftRemoteSync\Process\ProcessRunner;
 use Noo\CraftRemoteSync\Process\SymfonyProcessRunner;
@@ -208,19 +210,17 @@ trait ResolvesRemote
             return $this->confirmWithTypedYes($label.' '.$this->t('prompts.confirm.typed_yes_suffix'));
         }
 
-        return confirm(label: $label, default: true);
+        return Confirmation::ask(new ConfirmPrompt(label: $label, default: true));
     }
 
     protected function confirmWithTypedYes(string $label): bool
     {
-        $response = text(
+        return Confirmation::ask(new TextPrompt(
             label: $label,
             placeholder: 'yes',
             required: true,
             validate: fn (string $value) => $value === 'yes' ? null : $this->t('prompts.confirm.validation'),
-        );
-
-        return $response === 'yes';
+        ));
     }
 
 }

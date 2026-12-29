@@ -62,12 +62,32 @@ test('round trips a real Craft MySQL backup and storage through the agent comman
 
         $repeat = $command('remote-sync/pull', 'staging', '--files', '--force', '--json');
         expect($repeat['status'])->toBe('unchanged');
+        mkdir("$dir/local/storage/app/uploads");
+        file_put_contents("$dir/local/storage/app/uploads/nested.txt", 'nested');
+        rename("$dir/staging/storage/app", "$dir/staging/storage/original");
+        $scope = ['--files', '--path=app/uploads', '--json'];
+        $preview = $command('remote-sync/push', 'staging', '--dry-run', ...$scope);
+        expect($preview['plan']['transfers'])->toBe(1)
+            ->and(is_dir("$dir/staging/storage/app"))->toBeFalse();
+        $apply = $command('remote-sync/push', 'staging', '--force', '--expect='.$preview['plan_id'], ...$scope);
+        expect($apply['status'])->toBe('completed')
+            ->and(file_get_contents("$dir/staging/storage/app/uploads/nested.txt"))->toBe('nested')
+            ->and(is_file("$dir/staging/storage/app/photo.txt"))->toBeFalse();
+
+        // Repeat with a database import and a missing parent, then pull into a fresh tree.
+        rename("$dir/staging/storage/app", "$dir/staging/storage/first-push");
         $db->exec('UPDATE local.posts SET id = 99');
-        $preview = $command('remote-sync/push', 'staging', '--database', '--files', '--json', '--dry-run');
-        $push = $command('remote-sync/push', 'staging', '--database', '--files', '--json', '--force', '--expect='.$preview['plan_id']);
+        $preview = $command('remote-sync/push', 'staging', '--database', '--dry-run', ...$scope);
+        $push = $command('remote-sync/push', 'staging', '--database', '--force', '--expect='.$preview['plan_id'], ...$scope);
         expect($push['status'])->toBe('completed')
             ->and($db->query('SELECT id FROM staging.posts')->fetchColumn())->toBe(99)
             ->and(is_dir("$dir/staging/storage/.remote-sync/active"))->toBeFalse();
+
+        expect(file_get_contents("$dir/staging/storage/app/uploads/nested.txt"))->toBe('nested');
+        rename("$dir/local/storage/app", "$dir/local/storage/original");
+        $nested = $command('remote-sync/pull', 'staging', '--force', ...$scope);
+        expect($nested['status'])->toBe('completed')
+            ->and(file_get_contents("$dir/local/storage/app/uploads/nested.txt"))->toBe('nested');
 
         // Exercise the exact recovery archive, including its compression and GTID handling.
         (new Process(

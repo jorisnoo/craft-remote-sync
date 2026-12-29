@@ -130,6 +130,8 @@ REMOTE_SYNC_DEFAULT=production
 
 ## Usage
 
+Pressing Ctrl+C at the final pull, push or prune confirmation declines the plan. The command records `cancelled` and releases its locks. If cleanup fails, check the receipt before retrying.
+
 ### Pull (remote → local)
 
 ```bash
@@ -137,6 +139,8 @@ craft remote-sync/pull [remote] [--database] [--files] [--no-backup] [--discard-
 ```
 
 Without flags it asks which remote and what to sync, verifies the host key, probes the remote, prints the plan, and asks for confirmation. For the database it backs up your local database (`pre-pull-*`), takes a snapshot on the remote, downloads and restores it, then runs `craft up` and clears caches. For files it rsyncs each configured path.
+
+Both directions create missing destination folders when applying a file sync. An interrupted transfer keeps the previous version of the file being copied. Files already transferred or deleted are not rolled back.
 
 Missing configured sources are skipped. An explicit missing source fails. `storage/backups` and its descendants cannot be configured as file sync paths.
 
