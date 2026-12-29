@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [3.0.2] - 2026-12-29
+
+### Fixed
+
+- An interrupted file transfer keeps the previous version of the file being copied instead of leaving a partial one in its place.
+- Pressing Ctrl+C at the final confirmation of a pull, push or prune declines the plan and releases its locks.
+- Pushing a nested storage folder creates its missing parent folders on the remote.
+
 ## [3.0.1] - 2026-12-28
 
 ### Fixed
