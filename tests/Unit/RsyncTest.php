@@ -25,7 +25,7 @@ test('transfer pull builds an rsync pull command', function () {
 
     $rsync->transfer(Direction::Pull, 'app/', '/local/app/');
 
-    expect($fake->calls[0])->toBe('rsync -avz --partial -e ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no --exclude=.* forge@server.test:app/ /local/app/');
+    expect($fake->calls[0])->toBe('rsync -avz -e ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no --exclude=.* forge@server.test:app/ /local/app/');
 });
 
 test('transfer push reverses source and destination', function () {
@@ -33,7 +33,7 @@ test('transfer push reverses source and destination', function () {
 
     $rsync->transfer(Direction::Push, 'app/', '/local/app/');
 
-    expect($fake->calls[0])->toBe('rsync -avz --partial -e ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no --exclude=.* /local/app/ forge@server.test:app/');
+    expect($fake->calls[0])->toBe('rsync -avz -e ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no --exclude=.* /local/app/ forge@server.test:app/');
 });
 
 test('interactive progress uses portable flags and captured streams rather than a tty', function () {
@@ -54,7 +54,7 @@ test('interactive progress uses portable flags and captured streams rather than 
 
     $result = (new Rsync($connection, interactive: true, runner: $fake))->transfer(Direction::Pull, 'app/', '/local/app/');
 
-    expect($fake->calls)->toBe(['rsync -avz --partial --progress -e ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no --exclude=.* server.test:app/ /local/app/'])
+    expect($fake->calls)->toBe(['rsync -avz --progress -e ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no --exclude=.* server.test:app/ /local/app/'])
         ->and($fake->tty)->toBeFalse()
         ->and($fake->streams)->toBeTrue()
         ->and($result->errorOutput())->toBe('transfer interrupted');
@@ -146,3 +146,62 @@ test('source inspection distinguishes absent nested directories from invalid pat
         rmdir($root);
     }
 });
+
+test('interrupted replacements keep the complete file until a successful retry', function (Direction $direction, bool $timeout) {
+    $root = sys_get_temp_dir().'/craft-sync-'.bin2hex(random_bytes(8));
+    mkdir("$root/local", 0700, true);
+    mkdir("$root/remote", 0700);
+    try {
+        $pull = $direction === Direction::Pull;
+        $source = $pull ? "$root/remote" : "$root/local";
+        $target = $pull ? "$root/local" : "$root/remote";
+        file_put_contents("$source/video.mp4", random_bytes(4 * 1024 * 1024));
+        file_put_contents("$target/video.mp4", 'original');
+
+        // Stop the local stand-in for the remote rsync during a throttled transfer.
+        file_put_contents("$root/shell", <<<'SH'
+            #!/bin/sh
+            shift
+            if [ -f "$0.drop" ]; then
+                (sleep 0.5; kill -TERM $$) </dev/null >/dev/null 2>&1 &
+            fi
+            exec "$@"
+            SH);
+        chmod("$root/shell", 0700);
+        if (!$timeout) {
+            touch("$root/shell.drop");
+        }
+        $connection = Mockery::mock(Connection::class);
+        $connection->shouldReceive('shell')->andReturn("$root/shell");
+        $connection->shouldReceive('sshTarget')->andReturn('fixture.test');
+        $connection->shouldReceive('excludePaths')->andReturn([]);
+        $connection->shouldReceive('transferTimeout')->andReturn($timeout ? 1 : 10, 10);
+        $rsync = new Rsync($connection, runner: new class () extends SymfonyProcessRunner {
+            private bool $first = true;
+
+            public function run(array|string $command, ?int $timeout = null, ?callable $onOutput = null, bool $tty = false): ProcessResult
+            {
+                if ($this->first) {
+                    array_splice($command, 1, 0, '--bwlimit=512');
+                    $this->first = false;
+                }
+
+                return parent::run($command, $timeout, $onOutput, $tty);
+            }
+        });
+        $transfer = fn () => $rsync->transfer($direction, "$root/remote/", "$root/local/", itemize: !$pull);
+        if ($timeout) {
+            expect($transfer)->toThrow(\Symfony\Component\Process\Exception\ProcessTimedOutException::class);
+        } else {
+            expect($transfer()->successful())->toBeFalse();
+        }
+        expect(hash_file('sha256', "$target/video.mp4"))->toBe(hash('sha256', 'original'));
+        if (!$timeout) {
+            unlink("$root/shell.drop");
+        }
+        expect($transfer()->successful())->toBeTrue()
+            ->and(hash_file('sha256', "$target/video.mp4"))->toBe(hash_file('sha256', "$source/video.mp4"));
+    } finally {
+        \yii\helpers\FileHelper::removeDirectory($root);
+    }
+})->with([[Direction::Pull, false], [Direction::Push, false], [Direction::Push, true]]);

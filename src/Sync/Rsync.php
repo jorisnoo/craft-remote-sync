@@ -32,7 +32,7 @@ class Rsync
         bool $delete = false,
         bool $itemize = false,
     ): ProcessResult {
-        $options = $itemize ? ['-az', '--partial', '--itemize-changes'] : ['-avz', '--partial'];
+        $options = $itemize ? ['-az', '--itemize-changes'] : ['-avz'];
 
         if ($this->interactive) {
             $options[] = '--progress';
