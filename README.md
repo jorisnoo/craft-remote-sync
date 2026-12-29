@@ -130,6 +130,8 @@ REMOTE_SYNC_DEFAULT=production
 
 ## Usage
 
+Pressing Ctrl+C at the final pull, push or prune confirmation declines the plan. The command records `cancelled` and releases its locks. If cleanup fails, check the receipt before retrying.
+
 ### Pull (remote → local)
 
 ```bash
