@@ -19,7 +19,7 @@ composer test
 
 Run `composer update` first. `composer.lock` is not committed, so an old local install can fail `composer audit` even when CI passes. The helper runs these checks when publishing; dry-run prints them without executing them. Run any additional checks needed for the changed behavior before committing.
 
-The `Package checks` status on pull requests and default-branch pushes requires Pest to pass on PHP 8.2 through 8.5. The test bootstrap loads the installed Craft 5 framework; use `composer update` when switching major-version branches in the same checkout.
+The `Package checks` status on release pull requests and default-branch pushes requires Pest to pass on PHP 8.2 through 8.5. The test bootstrap loads the installed Craft 5 framework; use `composer update` when switching major-version branches in the same checkout.
 
 ## Release
 
